@@ -1,0 +1,15 @@
+YiDao.xcodeproj
+build/
+shots/
+rec/
+.DS_Store
+*.pyc
+YiDao/Info.plist
+tools/distill/data/
+tools/distill/out/
+tools/local.env
+tools/photo/enginetest
+tools/photo/pgjob
+YiDao/Resources/server.txt
+YiDao/Resources/photo.txt
+YiDao/Resources/Audio/*.caf

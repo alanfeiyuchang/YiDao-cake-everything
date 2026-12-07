@@ -1,0 +1,67 @@
+name: YiDao
+options:
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: zh-Hans
+
+# 工程文件由 `xcodegen generate` 从这里生成，YiDao.xcodeproj 不进 git。
+
+settings:
+  base:
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: 5V3HM8L9GT
+    SWIFT_VERSION: "5.0"
+    # 模拟器里每帧要在 CPU 上画一遍假的相机画面，建模也全在 CPU 上，Debug 不开优化会卡。
+    SWIFT_OPTIMIZATION_LEVEL: "-O"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  YiDao:
+    type: application
+    platform: iOS
+    info:
+      path: YiDao/Info.plist
+      properties:
+        # 只连局域网里你自己的电脑（精修模型用，地址见 tools/device.sh），走明文 http。连不上就全在手机上算。
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    sources:
+      - path: YiDao
+      # 单目深度模型（Depth Anything V2 Small，Apache 2.0，约 50 MB）不进 git，借 Out of Body 下载好的那份。
+      # 没有这个目录也能编：真机上会提示缺模型，模拟器不需要它。
+      - path: ../third-eye/Models/DepthAnythingV2SmallF16.mlpackage
+        optional: true
+    # 手机上直接生成精修模型用的四个网络（Hunyuan3D-2mini-turbo 转的 Core ML，共 3.5 GB，见 tools/ondevice/）。
+    # 不进 git、不进模拟器的包（模拟器测试用 -genDir 指过去）；只在给真机编的时候从 ~/yidao-od/mlc 抄进包里的 mlc/。
+    # 没有那个目录、或者 YD_ML=off，就不带：App 照旧走「电脑精修」或者全在手机上算。
+    postBuildScripts:
+      - name: 生成模型（只进真机包）
+        basedOnDependencyAnalysis: false
+        script: |
+          DST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/mlc"
+          SRC="${YD_ML_DIR:-$HOME/yidao-od/mlc}"
+          if [ "$PLATFORM_NAME" = "iphoneos" ] && [ "$YD_ML" != "off" ] && [ -d "$SRC/enc.mlmodelc" ]; then
+            mkdir -p "$DST"
+            rsync -a --delete "$SRC/" "$DST/"
+          else
+            rm -rf "$DST"
+          fi
+    # 「提高内存上限」的权限（com.apple.developer.kernel.increased-memory-limit）没加：这台 Mac 的 Xcode 没登录账号，
+    # 描述文件加不上这项能力。四个网络一起装要 4 GB 上下；内存不够时 App 会自己改成用完一个放一个（见 Game.swift）。
+    settings:
+      base:
+        PRODUCT_NAME: YiDao
+        PRODUCT_BUNDLE_IDENTIFIER: com.feiyuchang.yidao
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_CFBundleDisplayName: 一刀
+        INFOPLIST_KEY_NSCameraUsageDescription: 用后摄扫描桌面和上面的东西，画面只在手机上处理。
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连你自己局域网里的电脑，让它把扫出来的模型做得更细；连不上也能照常用。
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
