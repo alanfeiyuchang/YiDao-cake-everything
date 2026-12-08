@@ -148,6 +148,19 @@ final class Play {
     private(set) var gain = V3(1, 1, 1)
     var light = simd_normalize(V3(0.45, 1, 0.35))
     static let maxPieces = 30
+    /// 碎块落的那块板子，和它顶面那个平面 y = a·x + b·z + c（平常是水平的桌面；大件换上照片模型后顺着真实地面斜，见 `setGround`）。
+    private var floor = Entity()
+    private(set) var ground: (a: Float, b: Float, c: Float) = (0, 0, 0)
+    func groundY(_ x: Float, _ z: Float) -> Float { ground.a * x + ground.b * z + ground.c }
+    /// 车停在坡上：照片模型的底贴着斜的地面，碎块也该落在斜面上，不然坡低的那头悬着、高的那头陷进地里。
+    func setGround(a: Float, b: Float, c: Float) {
+        ground = (a, b, c)
+        let n = simd_normalize(V3(-a, 1, -b))
+        let x = scene.region.center.x, z = scene.region.center.z
+        floor.orientation = simd_quatf(from: V3(0, 1, 0), to: n)
+        floor.position = V3(x, groundY(x, z), z) - n * 0.5
+        log(String(format: "碎块落的地面顺着坡斜 %.1f°", atan(hypot(a, b)) * 180 / .pi))
+    }
     static let density: Float = 650
 
     init(stage: Stage, scene: SceneModel) {
@@ -156,10 +169,14 @@ final class Play {
         ordered = scene.candidates.filter { scene.models[$0.id] != nil }.sorted { $0.center.x < $1.center.x }
         tableTex = Shaders.texture(scene.table.bitmap())
         panoTex = Shaders.texture(scene.pano)
-        // 桌面：一块看不见的大板子，碎块掉在它上面。
+        // 桌面：一块看不见的大板子，碎块掉在它上面。原来写死 4 米见方：桌上够了，扫车（范围 8 米、车 5.6 米长）
+        // 车头车尾的碎块落在板子外面直接掉下去（第 21 次）。所以按扫描范围放大（1.5 倍），桌上的小东西还是 4 米。
         let table = Entity()
-        let size = V3(4, 1, 4)
+        let side = Args.float("-floorSide") ?? max(4, scene.region.half * 3)   // `-floorSide 4` = 老的，对比用
+        let size = V3(side, 1, side)
         table.position = V3(scene.region.center.x, scene.region.y - 0.5, scene.region.center.z)
+        floor = table
+        ground = (0, 0, scene.region.y)
         table.components.set(CollisionComponent(shapes: [.generateBox(size: size)]))
         table.components.set(PhysicsBodyComponent(massProperties: .default, material: physicsMaterial, mode: .static))
         root.addChild(table)
@@ -552,6 +569,15 @@ final class Play {
             ob.cap = nil   // 下次切开换一种蛋糕
             addRim(ob)
         }
+        let after = afterRestore
+        afterRestore = []
+        for f in after { f() }
+    }
+
+    /// 复原完了再做的事（切开着的时候不能换的东西，比如桌面贴图：补丁正盖在上面）。没切开就马上做。
+    private var afterRestore: [() -> Void] = []
+    func whenWhole(_ f: @escaping () -> Void) {
+        if anyCut || isRestoring { afterRestore.append(f) } else { f() }
     }
 
     var anyCut: Bool { objects.values.contains { $0.isCut } }
@@ -574,13 +600,18 @@ final class Play {
         }
         stepRestore(dt)
         let fading = restoring.map { 1 - clamp01(2 * ($0.age - Self.gatherTime - Self.holdTime) / Self.fadeTime) } ?? 1
-        let y = scene.region.y
+        let tilt = simd_quatf(from: V3(0, 1, 0), to: simd_normalize(V3(-ground.a, 1, -ground.b)))
         for p in pieces {
             let pos = p.entity.position(relativeTo: nil)
-            if pos.y < y - 1.5 || !pos.x.isFinite { remove(p); continue }
+            guard pos.x.isFinite else { remove(p); continue }
+            let y = groundY(pos.x, pos.z)
+            if pos.y < y - 1.5 {
+                log(String(format: "有一块掉到地面以下了，拿掉（离范围中心 %.1f 米）", hypot(pos.x - scene.region.center.x, pos.z - scene.region.center.z)))
+                remove(p); continue
+            }
             let lift = max(0, pos.y - y - p.radius)
             let size = p.radius * 2.5 * (1 + lift * 4)
-            p.shadow.transform = Transform(scale: V3(size, 1, size), rotation: simd_quatf(angle: 0, axis: V3(0, 1, 0)),
+            p.shadow.transform = Transform(scale: V3(size, 1, size), rotation: tilt,
                                            translation: V3(pos.x - light.x * 0.3 * (pos.y - y), y + 0.0009, pos.z - light.z * 0.3 * (pos.y - y)))
             p.shadow.components.set(OpacityComponent(opacity: 0.5 * clamp01(1 - lift / 0.2) * fading))
         }

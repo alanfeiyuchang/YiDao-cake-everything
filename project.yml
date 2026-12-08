@@ -27,6 +27,11 @@ targets:
         # 只连局域网里你自己的电脑（精修模型用，地址见 tools/device.sh），走明文 http。连不上就全在手机上算。
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        # 照片建模时切走 App 也接着算（iOS 26 的「继续处理」任务，见 Background.swift）。
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.feiyuchang.yidao.model.*
+        UIBackgroundModes:
+          - processing
     sources:
       - path: YiDao
       # 单目深度模型（Depth Anything V2 Small，Apache 2.0，约 50 MB）不进 git，借 Out of Body 下载好的那份。
@@ -48,10 +53,12 @@ targets:
           else
             rm -rf "$DST"
           fi
-    # 「提高内存上限」的权限（com.apple.developer.kernel.increased-memory-limit）没加：这台 Mac 的 Xcode 没登录账号，
-    # 描述文件加不上这项能力。四个网络一起装要 4 GB 上下；内存不够时 App 会自己改成用完一个放一个（见 Game.swift）。
+    # 权限（YiDao/YiDao.entitlements，写好了但没接上）：后台用 GPU、提高内存上限。2026-12-08 试过：
+    # 命令行 xcodebuild 报「No Accounts」，描述文件加不上这两项能力。要接上就把下面这行打开，并在 Xcode 的
+    # Signing & Capabilities 里能自动管理签名（或给 xcodebuild App Store Connect API 密钥）。
     settings:
       base:
+        # CODE_SIGN_ENTITLEMENTS: YiDao/YiDao.entitlements
         PRODUCT_NAME: YiDao
         PRODUCT_BUNDLE_IDENTIFIER: com.feiyuchang.yidao
         GENERATE_INFOPLIST_FILE: YES

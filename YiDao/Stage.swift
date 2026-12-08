@@ -217,6 +217,21 @@ final class Stage {
         arView.scene.addAnchor(world)
     }
 
+    /// 藏 / 显示场景里的东西（镜头和相机画面不动）。
+    /// 只把原来开着的藏起来，显示时也只还原这些（瞄准框、范围框这类本来就关着的不动）。
+    func setContentVisible(_ v: Bool) {
+        if v {
+            for c in hiddenContent { c.isEnabled = true }
+            hiddenContent.removeAll()
+        } else {
+            for c in world.children where c !== cameraEntity && c !== keyLight && c.isEnabled {
+                c.isEnabled = false
+                hiddenContent.append(c)
+            }
+        }
+    }
+    private var hiddenContent: [Entity] = []
+
     var viewSize: CGSize { arView.bounds.size }
     /// 一米远处的一米，在屏幕上是多少点。
     var focalPoints: Float { Float(arView.bounds.height) / 2 / max(tanV, 1e-4) }

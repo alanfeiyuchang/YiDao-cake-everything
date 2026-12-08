@@ -384,16 +384,18 @@ enum ScanStore {
         /// 扫之前用户定的范围（米）。旧存档和「自动」没有这一项。
         var scale: Float?
         var frames: [Frame]
+        /// 这次扫描在本机算的照片建模任务目录名（Documents/photos/<名字>）。App 被关掉以后「继续上次」用。
+        var photoJob: String?
     }
 
-    static func save(_ kfs: [Keyframe], table: TablePlane, focus: V3, scale: Float? = nil, to dir: URL = defaultURL) {
+    static func save(_ kfs: [Keyframe], table: TablePlane, focus: V3, scale: Float? = nil, photoJob: String? = nil, to dir: URL = defaultURL) {
         let fm = FileManager.default
         try? fm.removeItem(at: dir)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         // 上一次「玩」的录像是配上一次扫描的，对不上这一次了。
         if dir == defaultURL { try? fm.removeItem(at: SessionStore.defaultURL) }
         var meta = Meta(tableY: table.y, tableCenter: [table.center.x, table.center.y, table.center.z], tableHalf: [table.half.x, table.half.y],
-                        focus: [focus.x, focus.y, focus.z], scale: scale, frames: [])
+                        focus: [focus.x, focus.y, focus.z], scale: scale, frames: [], photoJob: photoJob)
         for (i, kf) in kfs.enumerated() {
             let c = kf.lens.cam
             meta.frames.append(.init(cam: (0..<4).flatMap { col in (0..<4).map { c[col][$0] } }, fx: kf.lens.fx, fy: kf.lens.fy, cx: kf.lens.cx, cy: kf.lens.cy,
@@ -432,6 +434,11 @@ enum ScanStore {
             ctx?.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
         return rgba
+    }
+
+    /// 只读存档的说明（不读照片，几毫秒）：有没有、照片建模的任务目录叫什么。
+    static func peek(_ dir: URL = defaultURL) -> Meta? {
+        (try? Data(contentsOf: dir.appendingPathComponent("meta.json"))).flatMap { try? JSONDecoder().decode(Meta.self, from: $0) }
     }
 
     static func load(_ dir: URL) -> (kfs: [Keyframe], table: TablePlane, focus: V3, scale: Float?)? {

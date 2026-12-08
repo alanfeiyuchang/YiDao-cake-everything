@@ -14,6 +14,8 @@ final class HUDModel: ObservableObject {
     @Published var hint = ""
     @Published var message: String?
     @Published var canStart = false
+    /// 上次扫过的东西还在（App 被关掉以后再打开）：给一个「继续上次」。
+    @Published var canContinue = false
     @Published var canFinish = false
     /// 绕了哪些方向（一圈分 24 份）。
     @Published var covered: [Bool] = []
@@ -75,6 +77,8 @@ final class Game {
     private var photos: PhotoRoll?
     private var photoTicket: PhotoTicket?
     private var photoTask: Task<Void, Never>?
+    /// 镜头对模型（见 Reloc.swift）：每一帧的相机都按它修正过，`source` 就是套了它的那一层。
+    private let reloc = Relocalizer()
 
     // 剧本（模拟器里自动走流程用）
     private let auto = Args.flag("-auto")
@@ -103,6 +107,10 @@ final class Game {
             source = Args.flag("-simSource") ? SimSource() : DeviceSource()
             #endif
         }
+        if let inner = source { source = RelocSource(inner, reloc: reloc) }
+        // 照片建模在后台算的时候，GPU 那几步等回到前台（见 Background.swift）。
+        MVS.waitForeground = { AppActive.shared.wait() }
+        MVS.log = { log($0) }
         if let mesh = MeshMaker.ring(inner: 0.05, outer: 0.056) {
             reticle.model = ModelComponent(mesh: mesh, materials: [UnlitMaterial(color: .white)])
             reticle.isEnabled = false
@@ -113,6 +121,10 @@ final class Game {
         hud.rangeAuto = rangeEdge == nil
         if let e = rangeEdge { hud.rangeEdge = e }
         setPhase(.aim)
+        if replay == nil, let meta = ScanStore.peek(), !meta.frames.isEmpty {
+            hud.canContinue = true
+            log("上次的扫描还在（\(meta.frames.count) 张关键帧，照片建模任务 \(meta.photoJob ?? "无")），可以继续上次")
+        }
         log("ready")
         update = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] e in
             MainActor.assumeIsolated { self?.tick(Float(e.deltaTime)) }
@@ -138,6 +150,14 @@ final class Game {
                 log("覆盖视图：" + cloud.summary)
                 self.cloud = cloud
             }
+            #if targetEnvironment(simulator)
+            // 测试「继续上次」：不按回放的关键帧重建，走 App 重开后的那条路（读 Documents/scan 和照片建模任务目录），回放的画面当相机。
+            if Args.flag("-resumeTest") {
+                setPhase(.aim)
+                continueLast()
+                return
+            }
+            #endif
             process(replay.kfs, table: replay.table, focus: replay.focus, scale: replay.scale)
         }
     }
@@ -180,13 +200,17 @@ final class Game {
     }
 
     func resume() {
+        AppActive.shared.set(true)
         guard !running, let source else { return }
         running = true
         source.start()
+        // 切走过：ARKit 重启了，世界可能整个换了原点，镜头先整张图找一次。
+        if hud.phase == .play || hud.phase == .processing { reloc.resumed() }
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
     func pause() {
+        AppActive.shared.set(false)
         guard running else { return }
         running = false
         recorder?.flush()
@@ -196,6 +220,8 @@ final class Game {
 
     private func setPhase(_ p: Phase) {
         hud.phase = p
+        reloc.active = p == .play || p == .processing
+        if p == .play { (source as? RelocSource)?.startDrift() }
         switch p {
         case .loading: hud.hint = ""
         case .aim: hud.hint = "对准桌上的东西"
@@ -214,7 +240,7 @@ final class Game {
     private func tick(_ dt: Float) {
         guard let source else { return }
         // 画面进了窗口，才问得到界面朝哪（见 DeviceSource.attach）。
-        if !attached, arView.window != nil, let device = source as? DeviceSource {
+        if !attached, arView.window != nil, let device = (source as? RelocSource)?.inner as? DeviceSource {
             attached = true
             device.attach(previewLayer: arView.layer)
         }
@@ -223,6 +249,7 @@ final class Game {
             onFrame(f)
         }
         play?.update(dt)
+        revealIfAligned()
         cloud?.refresh()
         runScript()
         runSession()
@@ -314,12 +341,16 @@ final class Game {
 
     func startScan() {
         guard hud.phase == .aim, let aim, let source else { return }
+        hud.canContinue = false
+        hiddenUntil = nil
+        stage.setContentVisible(true)
         enhanceTask?.cancel()
         dropTicket()
         dropPhotos()
         play?.tearDown()
         play = nil
         source.lockExposure(true)
+        reloc.reset()
         #if targetEnvironment(simulator)
         let width = 640
         #else
@@ -346,7 +377,14 @@ final class Game {
         }
         if PhotoRoll.enabled {
             source.keepRaw(true)
-            photos = PhotoRoll(focus: aim.point, source: source, local: PhotoLocal.enabled)
+            // 大件（定的范围超过 3 米，扫车）：能自己算的手机也优先交给 Mac，手机上苹果只给最低一档精度。
+            let big = (scanRange ?? 0) > 3 && !Args.flag("-noBig")
+            // 本机多视角建模扫车还不行（车身大片反光、没纹理，出来全是洞），大件不用它（`-photoWhere mvs` 硬要用除外）：有 Mac 交给 Mac，没有就不拍。
+            let local = PhotoLocal.enabled && !(big && PhotoLocal.engine == .mvs && !PhotoLocal.forcedMVS)
+            let mac = PhotoLocal.macAllowed && !PhotoRemote.hosts.isEmpty
+            if local || mac {
+                photos = PhotoRoll(focus: aim.point, source: source, local: local, preferMac: big && mac)
+            }
         }
         scanStart = CACurrentMediaTime()
         if Gen.enabled {
@@ -401,12 +439,75 @@ final class Game {
             if let photos = self.photos {
                 log("照片建模：扫描时另拍了 " + photos.summary)
                 self.photoTicket = PhotoTicket(roll: photos)
+                self.wireTicket()
                 self.photos = nil
             }
             log("扫描结束：\(kfs.count) 张关键帧，丢了 \(scan.rejected) 张，绕了 \(Int(scan.coverage * 100))%；深度：\(scan.lastStatus)；抠图 \(kfs.filter { !$0.subject.isEmpty }.count) 张")
             self.process(kfs, table: scan.table, focus: scan.focus, scale: self.scanRange)
         }
     }
+
+    /// App 被关掉以后再打开：用存下来的扫描重建一遍（手机自己的模型，二三十秒），照片建模算好了的直接换上、没算完的接着算。
+    /// 新开的 ARKit 世界和上次的不是一个（原点、朝向都可能不同）：镜头对模型先整张图找，找到之前东西会摆歪，提示用户对着它。
+    func continueLast() {
+        guard hud.phase == .aim, let source else { return }
+        let url = ScanStore.defaultURL
+        guard let meta = ScanStore.peek(url) else { hud.canContinue = false; return }
+        hud.canContinue = false
+        enhanceTask?.cancel()
+        dropTicket()
+        dropPhotos()
+        play?.tearDown()
+        play = nil
+        reloc.reset()
+        var ticket: PhotoTicket?
+        if let name = meta.photoJob {
+            let dir = PhotoLocal.root.appendingPathComponent(name, isDirectory: true)
+            if let data = try? Data(contentsOf: dir.appendingPathComponent(MVS.RelocMap.fileName)), let map = MVS.RelocMap(data: data) { reloc.setMap(map) }
+            ticket = PhotoTicket.resume(dir: dir)
+        }
+        reloc.resumed()
+        // 对上之前先不显示东西（摆的位置是上次那个世界的，和这次的对不上）。没有地图就没法对，直接显示。
+        if reloc.map != nil {
+            stage.setContentVisible(false)
+            hiddenUntil = CACurrentMediaTime() + 40
+        }
+        if reloc.map == nil { log("继续上次：没有对准地图（照片建模没在本机算、或者还没对齐完），东西可能摆不回原处") }
+        photoTicket = ticket
+        wireTicket()
+        source.lockExposure(true)
+        setPhase(.processing)
+        hud.hint = Self.findHint
+        hud.message = "恢复上次"
+        log("继续上次：照片建模" + (ticket == nil ? "没有可接着用的" : "接着用 \(ticket!.roll.sid)"))
+        Task {
+            guard let saved = await Task.detached(priority: .userInitiated, operation: { ScanStore.load(url) }).value, !saved.kfs.isEmpty else {
+                self.hud.message = "上次的扫描读不出来"
+                self.setPhase(.aim)
+                return
+            }
+            self.resuming = true
+            self.process(saved.kfs, table: saved.table, focus: saved.focus, scale: saved.scale)
+        }
+    }
+    private var resuming = false
+    /// 「继续上次」：镜头对上之前藏着东西，最多藏到这个时候。
+    private var hiddenUntil: Double?
+
+    private func revealIfAligned() {
+        guard let until = hiddenUntil else { return }
+        let ok = !reloc.isLost
+        guard ok || CACurrentMediaTime() > until else {
+            stage.setContentVisible(false)   // 期间新加进来的（模型、桌面）也藏着
+            return
+        }
+        hiddenUntil = nil
+        stage.setContentVisible(true)
+        log(ok ? "继续上次：镜头对上了，" + reloc.note : "继续上次：40 秒还没对上，先照原样显示")
+        if !ok { hud.message = "没对上上次的位置，东西可能摆歪了" }
+        if hud.phase == .play, hud.hint == Self.findHint { hud.hint = Self.cutHint }
+    }
+    private static let findHint = "把镜头对着刚才那样东西"
 
     private func process(_ kfs: [Keyframe], table: TablePlane, focus: V3, scale: Float?) {
         let hud = self.hud
@@ -415,24 +516,41 @@ final class Game {
         #else
         let save = true
         #endif
-        let fromReplay = replay != nil
+        let fromReplay = replay != nil || resuming
+        resuming = false
+        // 存档里记下本机算的照片建模任务，App 被关掉以后能接着用。
+        let photoJob = self.photoTicket.flatMap { $0.roll.local ? $0.roll.dir.lastPathComponent : nil }
         // 精修不等手机建完模：照片一对齐好就传给电脑，那边先生成着，手机这边建模照常（见 Refine.swift）。
         dropTicket()
         let genTicket = Gen.enabled && !Args.flag("-remoteTable") ? GenTicket() : nil
         self.genTicket = genTicket
         let ticket = genTicket == nil && Refined.enabled && !Args.flag("-remoteTable") ? RefineTicket() : nil
         self.ticket = ticket
+        #if targetEnvironment(simulator)
+        if fromReplay, PhotoTicket.inject != nil, self.photoTicket == nil, let source = self.source {
+            self.photoTicket = PhotoTicket(roll: PhotoRoll(focus: focus, source: source, local: false))
+        } else if fromReplay, let job = PhotoRoll.seedJob, PhotoLocal.enabled, self.photoTicket == nil, let source = self.source {
+            let roll = PhotoRoll(focus: focus, source: source, local: true)
+            roll.seed(from: job)
+            self.photoTicket = PhotoTicket(roll: roll)
+            wireTicket()
+        }
+        #endif
         let photoTicket = self.photoTicket
         Task {
             let model = await Task.detached(priority: .userInitiated) {
                 // 真机上每次扫完都存一份，出了问题可以拉回电脑重跑。
-                if save && !fromReplay { ScanStore.save(kfs, table: table, focus: focus, scale: scale) }
+                if save && !fromReplay { ScanStore.save(kfs, table: table, focus: focus, scale: scale, photoJob: photoJob) }
                 return SceneModel(keyframes: kfs, table: table, focus: focus, scale: scale, early: { kfs, region, box in
                     guard let box else { return }
                     // 照片建模：主物件在哪知道了，叫 Mac 开始算（照片扫描时已经在传了）。范围比估的放大一圈，宁大勿小。
                     if let photoTicket {
                         let pad = (box.hi - box.lo) * 0.2 + V3(repeating: 0.02 * region.scale)
-                        photoTicket.start(tableY: region.y, focus: region.center, box: (box.lo - pad, box.hi + pad), scale: region.scale)
+                        if region.big {
+                            photoTicket.hold(tableY: region.y, focus: region.center, box: (box.lo - pad, box.hi + pad), main: (box.lo, box.hi), scale: region.scale)
+                        } else {
+                            photoTicket.start(tableY: region.y, focus: region.center, box: (box.lo - pad, box.hi + pad), main: (box.lo, box.hi), scale: region.scale)
+                        }
                     }
                     if let genTicket { genTicket.start(kfs: kfs, box: box, floor: region.y); return }
                     guard let ticket else { return }
@@ -481,6 +599,20 @@ final class Game {
         if let id = model.soleID, let play {
             play.select(id)
             hud.hint = Self.cutHint
+        }
+        if hiddenUntil != nil { hud.hint = Self.findHint }
+        // 大件：照片建模等到现在才开始，范围按手机模型框（见 `PhotoTicket.hold`）。
+        if let photoTicket {
+            let c = model.soleID.flatMap { model.models[$0]?.candidate }
+            photoTicket.release(model: c.map { ($0.lo, $0.hi) })
+        }
+        // 大件（车）等照片建模的结果到了再让切：手机自己的模型（尤其没有激光雷达的）对车很不准，先切出来是一坨。
+        // 等不到（Mac 连不上、照片建模没成）就放开，用手机自己的模型。最多等 150 秒。
+        cutHoldUntil = nil
+        if model.region.big, photoTicket != nil, !Args.flag("-noHold") {
+            cutHoldUntil = CACurrentMediaTime() + 150
+            hud.hint = Self.holdHint
+            log("大件：等照片建模好了再让切")
         }
         log(String(format: "play %.2f 秒，%d 样东西", playStart - started, model.models.count))
         enhance()
@@ -532,6 +664,14 @@ final class Game {
         photoTicket = nil
     }
 
+    /// 照片建模：对齐好了的地图交给「镜头对模型」，进度报给后台继续算的那个系统进度条。
+    private func wireTicket() {
+        guard let t = photoTicket else { return }
+        let reloc = self.reloc
+        t.onMap = { m in Task { @MainActor in reloc.setMap(m) } }
+        t.onFraction = { BackgroundWork.shared.update($0) }
+    }
+
     /// 照片建模的结果回来了就换上：等 Mac 算完，切掉桌面、封底、核对和手机模型对得上，交给 Play（切开着的话等复原）。
     /// 它比「精修」晚得多（一两分钟），也准得多：回来以后盖掉精修换上的那一份，精修之后再回来的不许盖它。
     private func photoModel(_ play: Play, _ ticket: PhotoTicket) async {
@@ -539,11 +679,16 @@ final class Game {
         guard let c = scene.candidates.first(where: { scene.isMain($0) && scene.models[$0.id] != nil }), let model = scene.models[c.id] else {
             log("照片建模：没认出主物件，这次不做")
             ticket.drop()
+            releaseHold("没认出主物件")
             return
         }
         let hud = self.hud
         hud.photoNote = ticket.roll.local ? "照片建模：准备在手机上算…" : "照片建模：上传照片…"
-        if ticket.roll.local {
+        // 「优先 Mac」的要等照片都交出去才知道最后在哪算。
+        let local = await ticket.isLocal()
+        guard !Task.isCancelled, self.play === play else { return }
+        if local {
+            hud.photoNote = "照片建模：准备在手机上算…"
             // 本机算：等手机上的精修先做完（一般一两秒），把生成用的那几个模型从内存里放掉再开始——
             // 两样一起跑，内存和显卡都不够分。下次扫描开始时它们会重新装上。
             if genTicket != nil {
@@ -553,23 +698,37 @@ final class Game {
             if Gen.enabled { Gen.Engine.shared.release(Gen.names) }
         }
         var swapped = false
+        // 本机算的：切走 App 也接着算（系统给个进度条）。
+        if local { BackgroundWork.shared.begin() }
+        defer { if local { BackgroundWork.shared.end(success: swapped) } }
         // Mac 先出快速版、再出完整版，来一个换一个。
         while let (result, final) = await ticket.next(progress: { stage in
             Task { @MainActor in if !stage.isEmpty { hud.photoNote = "照片建模：" + stage + "…" } }
         }) {
             guard !Task.isCancelled, self.play === play else { return }
             let name = final ? "完整版" : "快速版"
-            let built = await Task.detached(priority: .userInitiated) { () -> ObjectModel? in
-                let fit = result.fit(to: model, region: scene.region)
+            let main = ticket.mainBox
+            // 大件：补地面的洞按照片模型重新定（见 TableMap.refit）。在主线程抄一份桌面给后台算。
+            let snap = scene.region.big ? scene.table.copy() : nil
+            let done = await Task.detached(priority: .userInitiated) { () -> (model: ObjectModel, table: TableMap?, ground: (a: Float, b: Float, c: Float)?)? in
+                let fit = result.fit(to: model, region: scene.region, main: main)
                 guard !fit.mesh.isEmpty else {
                     log("照片建模：\(name)不用（\(fit.why)）")
                     return nil
                 }
                 log("照片建模：\(name) " + fit.why)
-                return scene.finishTextured(c, mesh: fit.mesh, atlas: result.texture, flat: model.flat)
+                guard var m = scene.finishTextured(c, mesh: fit.mesh, atlas: result.texture, flat: model.flat) else { return nil }
+                var table: TableMap?
+                if let snap, let r = snap.refit(id: c.id, mesh: fit.mesh) {
+                    log("照片建模：" + r.note)
+                    m.ground = r.table.groundPatch(for: c.id)
+                    table = r.table
+                }
+                return (m, table, fit.ground)
             }.value
             guard !Task.isCancelled, self.play === play else { return }
-            guard let built else { continue }
+            guard let done else { continue }
+            let built = done.model
             if !swapped {
                 // 从这以后精修的结果不许再盖上来。
                 enhanceTask?.cancel()
@@ -579,12 +738,26 @@ final class Game {
             swapped = true
             scene.adopt(built)
             let now = play.replace(built)
+            if let g = done.ground {
+                // 碎块落的地面也顺着真实地面斜（切开着就等复原完）。
+                play.whenWhole { [weak play] in play?.setGround(a: g.a, b: g.b, c: g.c) }
+            }
+            if let table = done.table {
+                // 切开着的时候补丁正盖在上面，等复原了再换桌面。
+                play.whenWhole { [weak play] in
+                    guard let play else { return }
+                    play.scene.table.take(table)
+                    play.tableChanged()
+                }
+            }
+            releaseHold("照片模型到了")
             log(String(format: "照片建模：物体%d 换成照片建模的%@（%d → %d 个三角形，体积 %.0f → %.0f 立方厘米），扫完之后 %.0f 秒%@",
                        c.id, name, model.mesh.tris.count, built.mesh.tris.count, model.volume * 1e6, built.volume * 1e6, CACurrentMediaTime() - ticket.born,
                        now ? "" : "；它现在切开着，复原之后换上"))
             hud.photoNote = final ? (now ? "已换上照片建模的完整版" : "照片建模完整版好了，复原后换上") : (now ? "已换上照片建模的快速版，完整版还在算…" : "照片建模快速版好了，复原后换上")
         }
         guard !Task.isCancelled, self.play === play else { return }
+        releaseHold("照片建模没成，用手机自己的模型")
         try? await Task.sleep(nanoseconds: 5_000_000_000)
         if !Task.isCancelled, self.play === play { hud.photoNote = "" }
     }
@@ -713,6 +886,16 @@ final class Game {
     }
 
     private static let cutHint = "手指划过它，一刀两断"
+    private static let holdHint = "照片建模中，好了就能切…"
+    /// 大件等照片建模：到这个时刻之前划了不算（见 finishProcessing）。
+    private var cutHoldUntil: Double?
+
+    private func releaseHold(_ why: String) {
+        guard cutHoldUntil != nil else { return }
+        cutHoldUntil = nil
+        if hud.hint == Self.holdHint { hud.hint = Self.cutHint }
+        log("大件：可以切了（\(why)）")
+    }
 
     /// 重新选择：罩层回来，再点一样。（只建了主物件的时候没得换，不管。）
     func reselect() {
@@ -757,6 +940,14 @@ final class Game {
 
     func swipe(_ a: CGPoint, _ b: CGPoint) {
         guard let play else { return }
+        if let t = cutHoldUntil {
+            if CACurrentMediaTime() < t {
+                hud.hint = Self.holdHint
+                log("还在等照片建模，这一刀不算")
+                return
+            }
+            releaseHold("等太久了，用手机自己的模型")
+        }
         recorder?.event("swipe", [a, b], stage: stage)
         hud.slash = (a, b, Date())
         sound.play("sword_thrust", volume: 0.7)

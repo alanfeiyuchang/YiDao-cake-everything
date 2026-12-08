@@ -66,6 +66,7 @@ struct ContentView: View {
             case .aim:
                 rangeControl
                 bigButton("开始扫描", enabled: hud.canStart) { game.startScan() }
+                if hud.canContinue { smallButton("继续上次", system: "clock.arrow.circlepath") { game.continueLast() } }
             case .scanning:
                 ScanDial(covered: hud.covered, heading: hud.heading, mini: hud.mini) { game.miniSpin = $0 }
                     .frame(width: 164, height: 164)

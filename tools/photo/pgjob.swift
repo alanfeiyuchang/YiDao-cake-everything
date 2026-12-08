@@ -234,11 +234,14 @@ func align(_ poses: PhotogrammetrySession.Poses) -> PhotogrammetrySession.Reques
     for (kind, p) in [("相机位置", asCenter), ("世界到相机", asInverse)] {
         var keep = Array(0..<p.count)
         var fit = fitSimilarity(p, a)
-        for _ in 0..<2 {
+        // 大件（车，范围 > 3 米）绕一圈要走几十米，ARKit 刚开始那段常常还没稳（第 21 次：开头 10 张位置漂了 5～25 厘米，
+        // 一起平均把整个模型拉偏 6 厘米）。所以大件剔得狠一点、多剔几轮（至少留一半）；桌上的小东西照旧。
+        let big = sceneScale > 3
+        for _ in 0..<(big ? 6 : 2) {
             let err = keep.map { simd_length(fit.apply(p[$0]) - a[$0]) }
             let median = err.sorted()[err.count / 2]
-            let next = zip(keep, err).filter { $0.1 <= max(median * 3, 0.004 * sceneScale) }.map { $0.0 }
-            guard next.count >= 8, next.count < keep.count else { break }
+            let next = zip(keep, err).filter { $0.1 <= max(median * (big ? 2.5 : 3), 0.004 * sceneScale) }.map { $0.0 }
+            guard next.count >= 8, next.count < keep.count, !big || next.count * 2 >= p.count else { break }
             keep = next
             fit = fitSimilarity(keep.map { p[$0] }, keep.map { a[$0] })
         }

@@ -223,6 +223,11 @@ final class SceneModel {
             CGImageDestinationFinalize(dst)
         }
         save(table.bitmap(), "table")
+        if let raw = table.raw {
+            var b = Bitmap(w: table.size, h: table.size)
+            for i in 0..<raw.count { b.set(i % table.size, i / table.size, raw[i], alpha: 255) }
+            save(b, "tableRaw")
+        }
         var flags = Bitmap(w: table.size, h: table.size)
         for i in 0..<table.size * table.size {
             flags.px[i * 4] = table.seen[i] > 0 ? 255 : 0

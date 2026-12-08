@@ -660,6 +660,131 @@ final class TableMap {
     }
 
     var texel: Float { 2 * region.half / Float(size) }
+    /// 补洞之前的颜色（只有大件留）。
+    private(set) var raw: [V3]?
+
+    /// 大件换上照片模型以后，按照片模型重新定这样东西的洞、重新补。手机自己的模型在没有激光雷达的手机上很不准
+    /// （扫车时比车大一圈、或者只建出一角），按它定的洞补出来，车周围就是一圈糊斑、或者车有一部分没抹掉。
+    /// 新的洞 = 照片模型从正上方的投影（放大一圈） + 原来的洞里离它不远的部分（影子）。返回补好的一份新桌面，原来的不动。
+    func refit(id: Int, mesh: CutMesh) -> (table: TableMap, note: String)? {
+        guard let raw, !mesh.tris.isEmpty, id > 0, id < 255 else { return nil }
+        let n = size, tag = UInt8(id)
+        // 照片模型的投影：每个三角形投到桌面上涂满。
+        var cover = [UInt8](repeating: 0, count: n * n)
+        let inv = 1 / texel, ox = region.center.x - region.half, oz = region.center.z - region.half
+        for t in mesh.tris {
+            let a = mesh.positions[Int(t.x)], b = mesh.positions[Int(t.y)], c = mesh.positions[Int(t.z)]
+            let pa = SIMD2((a.x - ox) * inv, (a.z - oz) * inv), pb = SIMD2((b.x - ox) * inv, (b.z - oz) * inv), pc = SIMD2((c.x - ox) * inv, (c.z - oz) * inv)
+            let x0 = max(0, Int(min(pa.x, pb.x, pc.x).rounded(.down))), x1 = min(n - 1, Int(max(pa.x, pb.x, pc.x).rounded(.up)))
+            let y0 = max(0, Int(min(pa.y, pb.y, pc.y).rounded(.down))), y1 = min(n - 1, Int(max(pa.y, pb.y, pc.y).rounded(.up)))
+            if x0 > x1 || y0 > y1 { continue }
+            let area = (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
+            if abs(area) < 1e-6 {
+                // 立着的三角形（投影成一条线）：把三个角涂上就够了，旁边的三角形会把面盖满。
+                for p in [pa, pb, pc] where p.x >= 0 && p.y >= 0 && p.x < Float(n) && p.y < Float(n) { cover[Int(p.y) * n + Int(p.x)] = 1 }
+                continue
+            }
+            for y in y0...y1 {
+                for x in x0...x1 {
+                    let q = SIMD2(Float(x) + 0.5, Float(y) + 0.5)
+                    let w0 = (pb.x - q.x) * (pc.y - q.y) - (pb.y - q.y) * (pc.x - q.x)
+                    let w1 = (pc.x - q.x) * (pa.y - q.y) - (pc.y - q.y) * (pa.x - q.x)
+                    let w2 = (pa.x - q.x) * (pb.y - q.y) - (pa.y - q.y) * (pb.x - q.x)
+                    if (w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0) { cover[y * n + x] = 1 }
+                }
+            }
+        }
+        // 到投影的距离（格数，两遍扫的近似欧氏距离）。
+        let far = Float(n * 2)
+        var d = [Float](repeating: far, count: n * n)
+        for i in 0..<n * n where cover[i] == 1 { d[i] = 0 }
+        let diag: Float = 1.414
+        for y in 0..<n {
+            for x in 0..<n {
+                let i = y * n + x
+                var v = d[i]
+                if x > 0 { v = min(v, d[i - 1] + 1) }
+                if y > 0 { v = min(v, d[i - n] + 1); if x > 0 { v = min(v, d[i - n - 1] + diag) }; if x < n - 1 { v = min(v, d[i - n + 1] + diag) } }
+                d[i] = v
+            }
+        }
+        for y in stride(from: n - 1, through: 0, by: -1) {
+            for x in stride(from: n - 1, through: 0, by: -1) {
+                let i = y * n + x
+                var v = d[i]
+                if x < n - 1 { v = min(v, d[i + 1] + 1) }
+                if y < n - 1 { v = min(v, d[i + n] + 1); if x < n - 1 { v = min(v, d[i + n + 1] + diag) }; if x > 0 { v = min(v, d[i + n - 1] + diag) } }
+                d[i] = v
+            }
+        }
+        // 投影放大 1.2 厘米 × 尺度（和手机模型的脚印一样往外放一圈）；原来的洞只留离投影 8 厘米 × 尺度以内的（影子）。
+        let grow = 0.012 * region.scale * inv, keep = 0.08 * region.scale * inv
+        // 原来的洞里拍到了的地面：颜色和附近的地面一样就还回去用真纹理（手机模型比车胖一圈，那一圈本来拍得好好的，
+        // 补成糊的反而成了车四周一圈糊斑）。偏暗（影子）、偏色（车漆投到地上）的才留在洞里。
+        // 先糊一下再比，碎石一颗颗的明暗不算。参照 = 脚印外面一圈（keep～2·keep）拍到的地面的中位数。
+        let soft = Self.boxBlur(raw, n, radius: 3)
+        func lum(_ c: V3) -> Float { 0.299 * c.x + 0.587 * c.y + 0.114 * c.z }
+        var refs: [V3] = []
+        for i in 0..<n * n where seen[i] == 1 && hole[i] == 0 && d[i] > keep && d[i] <= 2 * keep { refs.append(soft[i]) }
+        var ref: V3?
+        if refs.count >= 200 {
+            func median(_ k: Int) -> Float { let v = refs.map { $0[k] }.sorted(); return v[v.count / 2] }
+            ref = V3(median(0), median(1), median(2))
+        }
+        func odd(_ i: Int) -> Bool {
+            guard let ref else { return true }
+            let c = soft[i], l = lum(c), lr = max(lum(ref), 1e-3)
+            if l < 0.85 * lr || l > 1.3 * lr { return true }
+            return simd_length(c / max(l, 1e-3) - ref / lr) > 0.12
+        }
+        var hole2 = hole
+        var before = 0, after = 0, back = 0
+        for i in 0..<n * n {
+            if hole[i] == tag { before += 1 }
+            if hole2[i] == tag && d[i] > keep { hole2[i] = 0 }
+            if hole2[i] == tag && d[i] > grow && seen[i] == 1 { hole2[i] = 255 }   // 待定：拍到了，看颜色
+            if d[i] <= grow && (hole2[i] == 0 || hole2[i] == tag) { hole2[i] = tag }
+        }
+        // 待定的格子：从洞往外一格一格长，只经过「颜色不对」的格子（影子、车漆贴着车，连成一片）；长不到的还回去。
+        var stack: [Int] = []
+        for i in 0..<n * n where hole2[i] == tag { stack.append(i) }
+        while let i = stack.popLast() {
+            let x = i % n, y = i / n
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let a = x + dx, b = y + dy
+                guard a >= 0, b >= 0, a < n, b < n else { continue }
+                let j = b * n + a
+                if hole2[j] == 255, odd(j) { hole2[j] = tag; stack.append(j) }
+            }
+        }
+        for i in 0..<n * n {
+            if hole2[i] == 255 { hole2[i] = 0; back += 1 }
+            if hole2[i] == tag { after += 1 }
+        }
+        let out = TableMap(region: region, size: n)
+        out.color = raw
+        out.seen = seen
+        out.hole = hole2
+        out.inpaint()
+        let m2 = texel * texel
+        return (out, String(format: "补地面按照片模型重算：洞 %.1f → %.1f 平方米（拍到了、颜色对的 %.1f 平方米还回去用原样）", Float(before) * m2, Float(after) * m2, Float(back) * m2))
+    }
+
+    /// 抄一份（数组写时才真复制）：在主线程抄，后台拿去 `refit`，主线程这边照常换。
+    func copy() -> TableMap {
+        let o = TableMap(region: region, size: size)
+        o.take(self)
+        return o
+    }
+
+    /// 把另一份（`refit` 出来的）桌面换进来。在主线程调，之后叫 `Play.tableChanged()`。
+    func take(_ o: TableMap) {
+        color = o.color
+        seen = o.seen
+        hole = o.hole
+        table = o.table
+        raw = o.raw
+    }
 
     func point(_ x: Int, _ y: Int) -> V3 {
         V3(region.center.x - region.half + (Float(x) + 0.5) * texel, region.y, region.center.z - region.half + (Float(y) + 0.5) * texel)
@@ -874,6 +999,8 @@ final class TableMap {
     /// （木纹之类的才接得上，不然补出来是一块糊的）。
     func inpaint() {
         let n = size
+        // 大件（车）：补洞之前的颜色留一份。洞是按手机自己的模型定的，换上照片模型以后要按它的真实大小重新补（见 `refit`）。
+        if region.big && raw == nil { raw = color }
         // 哪些是可靠的桌面像素。
         var known = [UInt8](repeating: 0, count: n * n)
         for i in 0..<n * n where seen[i] == 1 && hole[i] == 0 { known[i] = 1 }
