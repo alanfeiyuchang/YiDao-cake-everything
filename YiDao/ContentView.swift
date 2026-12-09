@@ -48,6 +48,7 @@ struct ContentView: View {
             if !hud.hint.isEmpty {
                 Text(hud.hint)
                     .font(.system(size: 16, weight: .semibold))
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(.black.opacity(0.5), in: Capsule())
                     .padding(.top, 14)
@@ -105,7 +106,7 @@ struct ContentView: View {
     private var rangeControl: some View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
-                Text(String(format: "范围 %.1f 米见方", hud.rangeEdge) + (hud.rangeAuto ? " · 自动" : ""))
+                Text(tr("范围 %.1f 米见方", hud.rangeEdge) + (hud.rangeAuto ? " · " + tr("自动") : ""))
                     .font(.system(size: 14, weight: .semibold))
                 if !hud.rangeAuto {
                     Button { game.setRange(nil) } label: {
@@ -125,7 +126,7 @@ struct ContentView: View {
         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func bigButton(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func bigButton(_ title: LocalizedStringKey, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 18, weight: .bold))
@@ -136,7 +137,7 @@ struct ContentView: View {
         .disabled(!enabled)
     }
 
-    private func smallButton(_ title: String, system: String, action: @escaping () -> Void) -> some View {
+    private func smallButton(_ title: LocalizedStringKey, system: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: system)
                 .font(.system(size: 14, weight: .semibold))

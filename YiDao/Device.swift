@@ -355,7 +355,7 @@ final class DeviceSource: NSObject, FrameSource, ARSessionDelegate {
     func session(_ session: ARSession, didFailWithError error: Error) {
         log("ARKit 出错：\(error.localizedDescription)")
         lock.lock()
-        status = "相机用不了：\(error.localizedDescription)"
+        status = tr("相机用不了：%@", error.localizedDescription)
         lock.unlock()
     }
 }
@@ -518,7 +518,7 @@ final class ReplaySource: FrameSource {
         }
     }
 
-    var statusLine: String { "回放 \(index + 1)/\(kfs.count)" }
+    var statusLine: String { tr("回放 %ld/%ld", index + 1, kfs.count) }
     func start() { lastSwitch = CACurrentMediaTime() }
     func stop() {}
     func disparity(for frame: CameraFrame) -> Disparity? { nil }

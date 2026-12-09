@@ -224,10 +224,10 @@ final class Game {
         if p == .play { (source as? RelocSource)?.startDrift() }
         switch p {
         case .loading: hud.hint = ""
-        case .aim: hud.hint = "对准桌上的东西"
-        case .scanning: hud.hint = "绕着它们慢慢走一圈，扫到的地方会亮起来"
-        case .processing: hud.hint = "正在建模"
-        case .play: hud.hint = "点一样东西选中它"
+        case .aim: hud.hint = tr("对准桌上的东西")
+        case .scanning: hud.hint = tr("绕着它们慢慢走一圈，扫到的地方会亮起来")
+        case .processing: hud.hint = tr("正在建模")
+        case .play: hud.hint = tr("点一样东西选中它")
         }
         reticle.isEnabled = false
         rangeBox.isEnabled = false
@@ -256,8 +256,8 @@ final class Game {
         if hud.phase == .play { recorder?.shotIfDue(arView) }
     }
 
-    private static let mainHint = "认出主物件了，继续绕着它走；凑近一点能拍到更多细节"
-    private static let aroundHint = "一圈够了。还可以凑近、从上面补拍细节，拿稳不动就开始建模"
+    private static let mainHint = tr("认出主物件了，继续绕着它走；凑近一点能拍到更多细节")
+    private static let aroundHint = tr("一圈够了。还可以凑近、从上面补拍细节，拿稳不动就开始建模")
 
     private func onFrame(_ f: CameraFrame) {
         switch hud.phase {
@@ -276,7 +276,7 @@ final class Game {
                 reticle.isEnabled = false
                 rangeBox.isEnabled = false
             }
-            let wanted = aim != nil ? "让白框罩住要扫的东西，然后开始扫描；框不合适就拖下面的滑条" : (f.tracking ? "正在找桌面，慢慢移动手机" : (source?.statusLine ?? "正在定位") + "，慢慢移动手机")
+            let wanted = aim != nil ? tr("让白框罩住要扫的东西，然后开始扫描；框不合适就拖下面的滑条") : (f.tracking ? tr("正在找桌面，慢慢移动手机") : tr("%@，慢慢移动手机", tr(source?.statusLine ?? "正在定位")))
             if hud.hint != wanted { hud.hint = wanted }
             if auto, aim != nil, CACurrentMediaTime() - started > 0.3 { startScan() }
         case .scanning:
@@ -421,7 +421,7 @@ final class Game {
     func finishScan() {
         guard hud.phase == .scanning, let scan else { return }
         setPhase(.processing)
-        hud.message = "整理照片"
+        hud.message = tr("整理照片")
         self.scan = nil
         Task {
             let kfs = await scan.finish()
@@ -478,11 +478,11 @@ final class Game {
         source.lockExposure(true)
         setPhase(.processing)
         hud.hint = Self.findHint
-        hud.message = "恢复上次"
+        hud.message = tr("恢复上次")
         log("继续上次：照片建模" + (ticket == nil ? "没有可接着用的" : "接着用 \(ticket!.roll.sid)"))
         Task {
             guard let saved = await Task.detached(priority: .userInitiated, operation: { ScanStore.load(url) }).value, !saved.kfs.isEmpty else {
-                self.hud.message = "上次的扫描读不出来"
+                self.hud.message = tr("上次的扫描读不出来")
                 self.setPhase(.aim)
                 return
             }
@@ -504,10 +504,10 @@ final class Game {
         hiddenUntil = nil
         stage.setContentVisible(true)
         log(ok ? "继续上次：镜头对上了，" + reloc.note : "继续上次：40 秒还没对上，先照原样显示")
-        if !ok { hud.message = "没对上上次的位置，东西可能摆歪了" }
+        if !ok { hud.message = tr("没对上上次的位置，东西可能摆歪了") }
         if hud.phase == .play, hud.hint == Self.findHint { hud.hint = Self.cutHint }
     }
-    private static let findHint = "把镜头对着刚才那样东西"
+    private static let findHint = tr("把镜头对着刚才那样东西")
 
     private func process(_ kfs: [Keyframe], table: TablePlane, focus: V3, scale: Float?) {
         let hud = self.hud
@@ -571,7 +571,7 @@ final class Game {
         guard let model, !model.models.isEmpty else {
             log("没找到东西")
             setPhase(.aim)
-            hud.message = model == nil ? "照片太少了，再绕着多拍一会儿" : "没在桌上找到能切的东西，换个角度再扫一次"
+            hud.message = model == nil ? tr("照片太少了，再绕着多拍一会儿") : tr("没在桌上找到能切的东西，换个角度再扫一次")
             source?.lockExposure(false)
             dropTicket()
             dropPhotos()
@@ -634,7 +634,7 @@ final class Game {
                 return
             }
             guard await Remote.shared.probe(force: true) else { return }
-            self?.hud.note = "电脑补桌面…"
+            self?.hud.note = tr("电脑补桌面…")
             let t0 = CACurrentMediaTime()
             if let filled = await Remote.shared.table(scene.table.holeImage()), !Task.isCancelled, self?.play === play,
                scene.table.apply(filled: filled) {
@@ -683,12 +683,12 @@ final class Game {
             return
         }
         let hud = self.hud
-        hud.photoNote = ticket.roll.local ? "照片建模：准备在手机上算…" : "照片建模：上传照片…"
+        hud.photoNote = ticket.roll.local ? tr("照片建模：准备在手机上算…") : tr("照片建模：上传照片…")
         // 「优先 Mac」的要等照片都交出去才知道最后在哪算。
         let local = await ticket.isLocal()
         guard !Task.isCancelled, self.play === play else { return }
         if local {
-            hud.photoNote = "照片建模：准备在手机上算…"
+            hud.photoNote = tr("照片建模：准备在手机上算…")
             // 本机算：等手机上的精修先做完（一般一两秒），把生成用的那几个模型从内存里放掉再开始——
             // 两样一起跑，内存和显卡都不够分。下次扫描开始时它们会重新装上。
             if genTicket != nil {
@@ -703,7 +703,7 @@ final class Game {
         defer { if local { BackgroundWork.shared.end(success: swapped) } }
         // Mac 先出快速版、再出完整版，来一个换一个。
         while let (result, final) = await ticket.next(progress: { stage in
-            Task { @MainActor in if !stage.isEmpty { hud.photoNote = "照片建模：" + stage + "…" } }
+            Task { @MainActor in if !stage.isEmpty { hud.photoNote = tr("照片建模：%@…", trStage(stage)) } }
         }) {
             guard !Task.isCancelled, self.play === play else { return }
             let name = final ? "完整版" : "快速版"
@@ -754,7 +754,7 @@ final class Game {
             log(String(format: "照片建模：物体%d 换成照片建模的%@（%d → %d 个三角形，体积 %.0f → %.0f 立方厘米），扫完之后 %.0f 秒%@",
                        c.id, name, model.mesh.tris.count, built.mesh.tris.count, model.volume * 1e6, built.volume * 1e6, CACurrentMediaTime() - ticket.born,
                        now ? "" : "；它现在切开着，复原之后换上"))
-            hud.photoNote = final ? (now ? "已换上照片建模的完整版" : "照片建模完整版好了，复原后换上") : (now ? "已换上照片建模的快速版，完整版还在算…" : "照片建模快速版好了，复原后换上")
+            hud.photoNote = final ? (now ? tr("已换上照片建模的完整版") : tr("照片建模完整版好了，复原后换上")) : (now ? tr("已换上照片建模的快速版，完整版还在算…") : tr("照片建模快速版好了，复原后换上"))
         }
         guard !Task.isCancelled, self.play === play else { return }
         releaseHold("照片建模没成，用手机自己的模型")
@@ -778,10 +778,10 @@ final class Game {
         }
         let t0 = CACurrentMediaTime()
         let hud = self.hud
-        hud.note = "精修：生成细节…"
+        hud.note = tr("精修：生成细节…")
         let result = await Task.detached(priority: .userInitiated) {
             await ticket.finish(scene: scene, model: model) { stage in
-                Task { @MainActor in hud.note = "精修：" + stage + "…" }
+                Task { @MainActor in hud.note = tr("精修：%@…", trStage(stage)) }
             }
         }.value
         guard !Task.isCancelled, self.play === play else { return }
@@ -790,7 +790,7 @@ final class Game {
             hud.note = ""
             return
         }
-        hud.note = "精修：贴图…"
+        hud.note = tr("精修：贴图…")
         let t1 = CACurrentMediaTime()
         let built = await Task.detached(priority: .userInitiated) {
             scene.finishModel(c, positions: mesh.positions, tris: mesh.tris, flat: model.flat, byDetail: true, first: result.photo)
@@ -801,7 +801,7 @@ final class Game {
         log(String(format: "精修：物体%d 换成手机上生成的精修模型（%@；%d → %d 个三角形，体积 %.0f → %.0f 立方厘米），贴图 %.1f 秒，开始玩之后等了 %.1f 秒，扫完之后 %.1f 秒%@",
                    c.id, result.why, model.mesh.tris.count, built.mesh.tris.count, model.volume * 1e6, built.volume * 1e6, CACurrentMediaTime() - t1,
                    CACurrentMediaTime() - t0, CACurrentMediaTime() - ticket.born, now ? "" : "；它现在切开着，复原之后换上"))
-        let said = now ? "已换上精修模型" : "精修好了，复原后换上"
+        let said = now ? tr("已换上精修模型") : tr("精修好了，复原后换上")
         hud.note = said
         // 提示留 4 秒再收，但不占着这个任务：本机照片建模在等它结束才开始（真机实测白等了 4 秒）。
         Task { [weak self] in
@@ -828,20 +828,20 @@ final class Game {
             let whole = await Task.detached(priority: .utility) { Refined.payload(scene: scene, model: model) }.value
             try? whole.write(to: URL(fileURLWithPath: path))
         }
-        hud.note = "精修：上传照片…"
+        hud.note = tr("精修：上传照片…")
         let t0 = CACurrentMediaTime()
         guard let id = await ticket.id(), !Task.isCancelled, self.play === play else {
             if self.play === play { hud.note = "" }
             return
         }
-        hud.note = "精修：大模型生成细节…"
+        hud.note = tr("精修：大模型生成细节…")
         let hud = self.hud
         let mesh = await Remote.shared.refineFinish(id: id, hull: Refined.encode(Refined.hull(model))) { stage in
-            Task { @MainActor in if !stage.isEmpty { hud.note = "精修：" + stage + "…" } }
+            Task { @MainActor in if !stage.isEmpty { hud.note = tr("精修：%@…", trStage(stage)) } }
         }
         guard !Task.isCancelled, self.play === play else { return }
         guard let mesh else { hud.note = ""; return }
-        hud.note = "精修：贴图…"
+        hud.note = tr("精修：贴图…")
         let built = await Task.detached(priority: .userInitiated) {
             scene.finishModel(c, positions: mesh.positions, tris: mesh.tris, flat: model.flat)
         }.value
@@ -851,7 +851,7 @@ final class Game {
         log(String(format: "精修：物体%d 换成精修模型（%d → %d 个三角形，体积 %.0f → %.0f 立方厘米），开始玩之后等了 %.0f 秒%@",
                    c.id, model.mesh.tris.count, built.mesh.tris.count, model.volume * 1e6, built.volume * 1e6, CACurrentMediaTime() - t0,
                    now ? "" : "；它现在切开着，复原之后换上"))
-        hud.note = now ? "已换上精修模型" : "精修好了，复原后换上"
+        hud.note = now ? tr("已换上精修模型") : tr("精修好了，复原后换上")
         try? await Task.sleep(nanoseconds: 4_000_000_000)
         if !Task.isCancelled, self.play === play { hud.note = "" }
     }
@@ -882,11 +882,11 @@ final class Game {
         log("复原")
         hud.canRestore = false
         // 选中的还是那一样：复原完可以直接再切，想换就点「重新选择」。
-        hud.hint = play.selected != nil ? Self.cutHint : "点一样东西选中它"
+        hud.hint = play.selected != nil ? Self.cutHint : tr("点一样东西选中它")
     }
 
-    private static let cutHint = "手指划过它，一刀两断"
-    private static let holdHint = "照片建模中，好了就能切…"
+    private static let cutHint = tr("手指划过它，一刀两断")
+    private static let holdHint = tr("照片建模中，好了就能切…")
     /// 大件等照片建模：到这个时刻之前划了不算（见 finishProcessing）。
     private var cutHoldUntil: Double?
 
@@ -903,7 +903,7 @@ final class Game {
         recorder?.event("reselect", [], stage: stage)
         play.select(nil)
         hud.canReselect = false
-        hud.hint = "点一样东西选中它"
+        hud.hint = tr("点一样东西选中它")
         log("重新选择")
     }
 
@@ -926,7 +926,7 @@ final class Game {
         guard let play else { return }
         recorder?.event("tap", [p], stage: stage)
         if play.selected != nil {
-            if !play.isRestoring { hud.hint = play.scene.soleID != nil ? Self.cutHint : "想换一样？点「重新选择」" }
+            if !play.isRestoring { hud.hint = play.scene.soleID != nil ? Self.cutHint : tr("想换一样？点「重新选择」") }
             log("已经选中了，这一下不算")
         } else if let id = play.tap(at: p) {
             sound.thump()
@@ -956,9 +956,9 @@ final class Game {
             sound.play(r.cutPieces > 1 ? "sword_hit_heavy" : "sword_hit")
             sound.thump()
             hud.canRestore = true
-            hud.hint = "还能接着切"
+            hud.hint = tr("还能接着切")
         } else if play.selected == nil && !play.anyCut {
-            hud.hint = "先点一样东西选中它"
+            hud.hint = tr("先点一样东西选中它")
         }
         log("划一刀 (\(Int(a.x)),\(Int(a.y)))→(\(Int(b.x)),\(Int(b.y)))：切开 \(r.cutPieces) 块，多出 \(r.newPieces) 块，现有 \(play.pieces.count) 块" + (r.firstCut ? "（第一刀）" : ""))
     }

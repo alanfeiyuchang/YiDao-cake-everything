@@ -67,7 +67,7 @@ final class BackgroundWork: @unchecked Sendable {
             if !still { task.setTaskCompleted(success: true) }
         }
         guard ok else { log("后台建模：注册不上"); lock.lock(); running = false; lock.unlock(); return }
-        let request = BGContinuedProcessingTaskRequest(identifier: id, title: "一刀：正在做精细模型", subtitle: "可以先去别的 App，好了回来接着切")
+        let request = BGContinuedProcessingTaskRequest(identifier: id, title: tr("一刀：正在做精细模型"), subtitle: tr("可以先去别的 App，好了回来接着切"))
         request.strategy = .fail
         do {
             try BGTaskScheduler.shared.submit(request)

@@ -50,7 +50,7 @@ final class SceneModel {
         if chosen != nil { log(String(format: "范围是扫之前定的：%.1f 米见方、高 %.2f 米", 2 * region.half, region.height)) }
         else if scale > 1.05 { log(String(format: "东西离得远（大件）：范围放大到 %.1f 倍，%.1f 米见方、高 %.2f 米", scale, 2 * region.half, region.height)) }
         var kfs = keyframes
-        report("分出桌上的东西")
+        report(tr("分出桌上的东西"))
         if !Args.flag("-noSettle") { DepthAligner.settle(&kfs, region: region) }
         Masks.compute(&kfs, region: region, oracle: Args.flag("-oracle"))
         // 先认主物件，按它把各张照片对齐（位姿前后会漂）。
@@ -91,7 +91,7 @@ final class SceneModel {
         }
         self.core = core
         let t1 = CACurrentMediaTime()
-        report("雕出形状")
+        report(tr("雕出形状"))
         volume = CoarseVolume(region: region)
         volume.build(kfs, core: core)
         if Args.flag("-poseLog") {
@@ -99,14 +99,14 @@ final class SceneModel {
             log("位姿偏移（像素）：" + off.enumerated().map { i, o in o.map { String(format: "%d:(%+.0f,%+.0f)", i, $0.x, $0.y) } ?? "\(i):—" }.joined(separator: " "))
         }
         let t2 = CACurrentMediaTime()
-        report("拼桌面")
+        report(tr("拼桌面"))
         table = TableMap(region: region)
         table.project(kfs, wide: wide)
         table.markFootprints(volume)
         table.markShadows(volume.candidates)
         table.inpaint()
         let t3 = CACurrentMediaTime()
-        report("拼背景")
+        report(tr("拼背景"))
         let p = Panorama.build(kfs, region: region)
         pano = p.bitmap
         panoRadius = p.radius
@@ -115,7 +115,7 @@ final class SceneModel {
         // 没认出来（或者它没建成）才像以前那样每样都建，玩的时候点选。`-allObjects YES` = 一律每样都建。
         let cands = volume.candidates
         let mains = Args.flag("-allObjects") ? [] : cands.filter { isMain($0) }
-        report(mains.isEmpty ? "给每样东西建模" : "给它建模")
+        report(tr(mains.isEmpty ? "给每样东西建模" : "给它建模"))
         for group in [mains, mains.isEmpty ? cands : cands.filter { !isMain($0) }] where models.isEmpty && !group.isEmpty {
             var built = [ObjectModel?](repeating: nil, count: group.count)
             built.withUnsafeMutableBufferPointer { bp in

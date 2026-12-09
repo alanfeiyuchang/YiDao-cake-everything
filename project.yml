@@ -3,7 +3,9 @@ options:
   createIntermediateGroups: true
   deploymentTarget:
     iOS: "18.0"
-  developmentLanguage: zh-Hans
+  # 界面跟着系统语言：中文、英文两套（YiDao/Localizable.xcstrings、InfoPlist.xcstrings，键是中文原文）。
+  # 开发语言定成英文，是为了系统语言两样都不是的时候退回英文。
+  developmentLanguage: en
 
 # 工程文件由 `xcodegen generate` 从这里生成，YiDao.xcodeproj 不进 git。
 

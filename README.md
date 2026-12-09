@@ -19,11 +19,11 @@ All clips are screen recordings from a real iPhone. Scanning, modeling and cutti
 
 ## How to play
 
-The app's interface is in Chinese; button names are given below.
+The app follows your phone's language (English or Chinese).
 
-1. Point at an object and tap 开始扫描 (Start scan).
+1. Point at an object and tap **Start Scan**.
 2. Walk around it once. The small model in the middle of the screen fills in color where you've covered it.
-3. Tap 扫好了 (Done). A dozen or so seconds later you can cut: swipe across it and it splits in two. Tap 复原 (Restore) to put it back together and cut again.
+3. Tap **Done**. A dozen or so seconds later you can cut: swipe across it and it splits in two. Tap **Restore** to put it back together and cut again.
 
 Small things on a table, big things on the floor, even a whole car.
 
@@ -34,7 +34,7 @@ Small things on a table, big things on the floor, even a whole car.
 - **Then a detailed model**: during the scan it also takes a set of high-resolution photos for photogrammetry. iPhones with LiDAR use Apple's Object Capture; others use a hand-written Metal multi-view reconstruction ([`YiDao/MVS/`](YiDao/MVS): feature matching and bundle adjustment, PatchMatch depth maps, TSDF fusion, decimation, texturing).
 - **Relocalization**: while you play, about once a second a camera frame is matched against the model's feature points, pulling back ARKit's slow drift.
 - **The cut**: the swipe defines a cutting plane, the mesh is split in two, and the cut face is filled with 4–6 layers of randomly flavored cake.
-- You can leave the app while the detailed model is still building. Even after closing it, open it again and tap 继续上次 (Continue last) to pick up where you left off.
+- You can leave the app while the detailed model is still building. Even after closing it, open it again and tap **Continue Last** to pick up where you left off.
 
 ## Building
 
